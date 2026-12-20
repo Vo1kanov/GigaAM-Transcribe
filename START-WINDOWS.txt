@@ -1,0 +1,44 @@
+GigaAM Transcribe 2.2.2 · Windows x64
+
+Для работы с готовым установщиком
+
+1. Закройте предыдущую версию и запустите GigaAM-Transcribe-2.2.2-RC-Classic-Windows-x64-Setup.exe.
+2. Если программа уже видит GigaAM-v4 RNN-T, можно начать работу.
+   При первом запуске нажмите «Установить» для загрузки примерно 492 МБ
+   или «Импортировать» и выберите распакованную папку модели.
+   При повреждении модели нажмите «Восстановить».
+3. Добавьте аудио или видео. Чтобы сменить звуковую дорожку, нажмите
+   номер в столбце «Аудиодорожка» в строке нужного файла до запуска очереди.
+4. Выберите папку, формат и нажмите «Запустить очередь». Для SRT
+   таймкоды обязательны. Для временного WAV нужно около 230 МБ на час.
+5. Если работа прервалась, запустите восстановленную очередь вручную.
+   Незаконченный файл обрабатывается с начала. Автосохранение очереди
+   доступно в первом одновременно открытом экземпляре приложения.
+
+История, резервные копии повреждённой базы, очередь и журнал app.log
+находятся в %LOCALAPPDATA%\GigaAM Transcribe. Записи в истории содержат
+имена файлов и пути. Удаление строки убирает только её из истории.
+Если результат сохранён без истории, откройте его двойным щелчком в очереди.
+
+Командная строка
+
+GigaAMTranscribe.exe --transcribe "video.mp4" --audio-track 2 --output "video.srt"
+Нумерация дорожек начинается с 1. По умолчанию используется первая.
+Код завершения 0 означает успех. При отсутствии речи код 2, файл результата
+не записывается. Код 2 также возможен при неверных параметрах. Код 1 означает
+ошибку распознавания или записи. Успешная запись заменяет существующий файл.
+
+Запуск и сборка из исходников
+
+Понадобятся Python 3.12 x64, PowerShell 7, NSIS 3.11 и FFmpeg с FFprobe
+в варианте LGPL shared. Для сборки положите FFmpeg в папку с LICENSE.txt
+и подпапкой bin с ffmpeg.exe, ffprobe.exe и DLL. Укажите свои пути вместо
+C:\Tools\FFmpeg и C:\Tools\NSIS. Выполните в PowerShell из папки проекта.
+
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0+cpu torchaudio==2.10.0+cpu
+.\.venv\Scripts\python.exe -m pip install -r requirements-windows.txt
+$env:Path = "C:\Tools\FFmpeg\bin;" + $env:Path
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe app.py
+.\build.ps1 -Python (Resolve-Path .\.venv\Scripts\python.exe).Path -FfmpegRoot 'C:\Tools\FFmpeg' -MakeNsis 'C:\Tools\NSIS\makensis.exe' -BuildDir build -SetupExe (Join-Path $PWD 'GigaAM-Transcribe-2.2.2-RC-Classic-Windows-x64-Setup.exe')

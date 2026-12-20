@@ -1,0 +1,23 @@
+GigaAM Transcribe 2.2.2
+
+DOCX export uses python-docx (MIT) and lxml (BSD).
+
+GigaAM-v4 RNN-T model and reference code, MIT license.
+https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96
+The bundled model code accepts decoded waveforms for long-file segmentation.
+
+FFmpeg is dynamically linked and is provided under LGPL version 3.
+Binary build: FFmpeg-Builds, n8.1.3-1018-g945159fc5b-20261130, Windows x64 LGPL shared.
+https://github.com/FFmpeg-Builds/FFmpeg-Builds
+Exact FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/945159fc5b
+Build scripts: https://github.com/FFmpeg-Builds/FFmpeg-Builds
+To replace the FFmpeg components, use compatible binaries in _internal\ffmpeg.
+
+Qt, PySide6 Essentials, and Shiboken6 6.10.2 are dynamically linked under LGPLv3.
+https://download.qt.io/official_releases/qt/6.10/6.10.2/single/
+https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.10.2-src/
+To replace the Qt components, use compatible binaries in _internal\PySide6 or _internal\shiboken6.
+
+Python, PyTorch, TorchAudio, Transformers, Safetensors, NumPy, SoundFile, and
+other runtime components retain their own licenses. The distribution includes
+the notices supplied with the bundled packages.

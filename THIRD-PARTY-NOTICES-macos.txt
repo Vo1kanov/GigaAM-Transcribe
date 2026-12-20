@@ -1,0 +1,19 @@
+GigaAM Transcribe 2.2.2 RC (macOS)
+
+GigaAM-v4 RNN-T model and reference code, MIT license.
+https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96
+
+Inter, SIL Open Font License 1.1. See Inter-OFL.txt.
+
+FFmpeg and FFprobe are dynamically linked from the conda-forge LGPL build.
+https://github.com/conda-forge/ffmpeg-feedstock
+https://ffmpeg.org/download.html#get-sources
+
+Qt and PySide6 are dynamically linked from conda-forge packages.
+https://github.com/conda-forge/qt6-main-feedstock
+https://github.com/conda-forge/pyside6-feedstock
+https://download.qt.io/official_releases/
+
+DOCX export uses python-docx (MIT) and lxml (BSD).
+Other Python and native runtime components retain their own licenses.
+Package metadata and available license files accompany the bundled components.
