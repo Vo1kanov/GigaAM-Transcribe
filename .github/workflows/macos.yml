@@ -1,0 +1,32 @@
+name: Build macOS arm64
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos-rc2]
+    paths: ['.github/workflows/macos.yml', 'ci/macos.sh']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          init-shell: none
+          generate-run-shell: false
+      - name: Build, test and verify the release archive
+        run: bash ci/macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

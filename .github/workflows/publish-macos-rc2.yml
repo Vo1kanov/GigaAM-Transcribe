@@ -1,0 +1,62 @@
+name: Attach verified Apple Silicon ZIP to RC 2
+on:
+  push:
+    branches: [macos-rc2]
+    paths: ['.github/workflows/publish-macos-rc2.yml']
+
+permissions: {}
+jobs:
+  attach:
+    if: github.repository == 'Vo1kanov/GigaAM-Transcribe' && github.actor == 'Vo1kanov'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: Vo1kanov/GigaAM-Transcribe
+      TAG: v2.2.2-rc.2
+      ZIP: GigaAM-Transcribe-2.2.2-RC-Classic-macOS-arm64.zip
+      SHA: a67c7f4b6acd65dc2a171469e60b887207c61b84171eae8e61eaea1df1243faa
+    steps:
+      - name: Fetch the exact tested artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = fe3e64f0828e596a8c4804ba5f0ccf2edc1a9b1a
+          gh run download 50779510214 --name macos-arm64
+          echo "$SHA  $ZIP" | sha256sum --check
+      - name: Check ZIP, architecture, metadata and private paths
+        run: |
+          python3 - "$ZIP" <<'PY'
+          import plistlib, re, stat, struct, sys, zipfile
+          from pathlib import PurePosixPath
+          root = 'GigaAM Transcribe.app/Contents/'
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert len(z.namelist()) == len(set(z.namelist()))
+              meta = plistlib.loads(z.read(root+'Info.plist'))
+              assert meta['CFBundleShortVersionString'] == '2.2.2'
+              assert meta['CFBundleIdentifier'] == 'com.gigaamtranscribe.desktop'
+              for tool in ['MacOS/GigaAMTranscribe','Frameworks/ffmpeg/ffmpeg','Frameworks/ffmpeg/ffprobe']:
+                  item = z.getinfo(root+tool)
+                  assert item.external_attr >> 16 & 0o111
+                  with z.open(item) as f:
+                      assert struct.unpack('<II', f.read(8)) == (0xfeedfacf, 0x0100000c)
+              for item in z.infolist():
+                  p = PurePosixPath(item.filename)
+                  assert p.parts[0] == 'GigaAM Transcribe.app' and '..' not in p.parts
+                  assert p.suffix not in {'.safetensors','.log','.sqlite3','.wav','.mp4'}
+                  assert p.name not in {'queue.json','settings.ini','direct_url.json','.DS_Store'}
+                  data = z.read(item)
+                  assert not re.search(rb'/Users/(?!runner/|Shared/)[^/\x00\s]+/(?:Documents|Downloads|Desktop|Library)/', data)
+                  if stat.S_ISLNK(item.external_attr >> 16):
+                      assert not data.startswith(b'/')
+              print(len(z.infolist()), 'entries checked')
+          PY
+      - name: Add ZIP without overwriting existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$SHA  $ZIP" | sha256sum --check
+          gh release upload "$TAG" "$ZIP"
+          test "$(gh release view "$TAG" --json assets | jq -r '.assets[] | select(.name == env.ZIP) | .digest')" = "sha256:$SHA"
