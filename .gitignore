@@ -20,6 +20,7 @@ pyinstaller-cache/
 *.dll
 *.dylib
 *.dmg
+*.pkg
 *.zip
 *.safetensors
 *.sqlite3

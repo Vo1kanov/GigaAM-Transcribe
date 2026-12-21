@@ -7,7 +7,7 @@ revision="$(git rev-parse HEAD)"
 version=2.3.0
 out="$PWD/release"
 mkdir -p "$out"
-archive="$out/GigaAM-Transcribe-$version-macOS-arm64.zip"
+installer="$out/GigaAM-Transcribe-$version-macOS-arm64-Installer.pkg"
 work="$(mktemp -d /tmp/gigaam.XXXXXXXX)"
 export MICROMAMBA_EXE="$(command -v micromamba)"
 export GIGAAM_PROFILE_DIR="$work/profile"
@@ -17,11 +17,12 @@ cd "$work"
 bash macos.sh build
 QT_QPA_PLATFORM=offscreen "$MICROMAMBA_EXE" run -p "$work/.macos-env" python -m unittest discover -s tests -v
 
-app="GigaAM Transcribe.app"
-ditto -c -k --norsrc --keepParent "dist-macos/$app" "$archive"
-mkdir "$work/check"
-ditto -x -k "$archive" "$work/check"
-cd "$work/check"
+bash package-macos.sh
+mv "dist-macos/$(basename "$installer")" "$installer"
+pkgutil --expand-full "$installer" "$work/check"
+component="$work/check/GigaAMTranscribe-component.pkg"
+grep -q 'install-location="/Applications"' "$component/PackageInfo"
+app="$component/Payload/GigaAM Transcribe.app"
 codesign --verify --deep --strict --verbose=2 "$app"
 bin="$app/Contents/MacOS/GigaAMTranscribe"
 [[ "$(lipo -archs "$bin")" == arm64 ]]
@@ -58,4 +59,4 @@ say -v Samantha -o test.aiff "Welcome to the audio transcription test. Today is 
 "$bin" --transcribe test.aiff --output test.srt
 grep -q -- '-->' test.srt
 cat test.srt
-shasum -a 256 "$archive"
+shasum -a 256 "$installer"
