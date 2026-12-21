@@ -2,11 +2,12 @@
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QSize
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QSize, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHeaderView, QLabel, QSizePolicy, QStyledItemDelegate,
-    QStyle, QStyleOptionButton, QTreeWidget, QWidget,
+    QCheckBox, QComboBox, QFrame, QGridLayout, QHeaderView, QLabel, QPushButton, QSizePolicy,
+    QStyledItemDelegate, QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter,
+    QTreeWidget, QWidget,
 )
 
 
@@ -137,24 +138,202 @@ class TimecodeBox(QCheckBox):
 
 
 class StatusLabel(QLabel):
-    def __init__(self):
+    def __init__(self, elide=Qt.TextElideMode.ElideRight):
         super().__init__(objectName="status")
+        self.elide = elide
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def show_message(self, message):
         self.setToolTip(message)
-        self.setText(self.fontMetrics().elidedText(message, Qt.TextElideMode.ElideRight, self.width()))
+        self.setText(self.fontMetrics().elidedText(message, self.elide, self.width()))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.show_message(self.toolTip())
 
 
+class _FormatCheck(TimecodeBox):
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+
+class _FormatMenu(QFrame):
+    """Keep the popup open while checking formats. The right button selects just one."""
+    def __init__(self, owner, formats):
+        super().__init__(owner, Qt.WindowType.Popup)
+        self.owner = owner
+        self.setObjectName("formatMenu")
+        self.setStyleSheet("""
+            QFrame#formatMenu { background: #252a30; border: 1px solid #444a51; }
+            QCheckBox { padding: 4px; border: 1px solid transparent; border-radius: 4px; }
+            QCheckBox:hover { background: #373d44; }
+            QCheckBox:focus { border-color: #99c5c0; }
+            QPushButton#only { color: #b6bfc9; background: transparent; padding: 4px 8px;
+                border: 1px solid transparent; border-radius: 4px; }
+            QPushButton#only:hover, QPushButton#only:focus { color: #eef1f4; background: #373d44; }
+            QPushButton#only:focus { border-color: #99c5c0; }
+            QPushButton#only:disabled { color: #909aa5; }
+        """)
+        grid = QGridLayout(self)
+        grid.setContentsMargins(8, 8, 8, 8)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(3)
+        labels = {"TXT": "Текст", "DOCX": "Word", "MD": "Markdown", "SRT": "Субтитры",
+                  "VTT": "Веб-субтитры", "CSV": "Таблица"}
+        self.checks = {}
+        self.only = {}
+        for i, fmt in enumerate(formats):
+            check = _FormatCheck(fmt)
+            check.setAccessibleName(f"{fmt} — {labels[fmt]}")
+            check.clicked.connect(lambda checked, f=fmt: self.toggle(f, checked))
+            self.checks[fmt] = check
+            check.installEventFilter(self)
+            grid.addWidget(check, i, 0, 1, 2)
+            label = QLabel(labels[fmt], objectName="hint")
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            label.setBuddy(check)
+            grid.addWidget(label, i, 1)
+            only = QPushButton("Только", objectName="only")
+            only.setAccessibleName(f"Только {fmt}")
+            only.clicked.connect(lambda _, f=fmt: self.select_one(f))
+            self.only[fmt] = only
+            grid.addWidget(only, i, 2)
+        grid.setColumnMinimumWidth(0, max(check.sizeHint().width() for check in self.checks.values()))
+        grid.setColumnMinimumWidth(1, max(self.fontMetrics().horizontalAdvance(s) for s in labels.values()) + 16)
+        done = QPushButton("Готово")
+        done.clicked.connect(self.hide)
+        grid.addWidget(done, len(formats), 0, 1, 3)
+
+    def toggle(self, fmt, checked):
+        selected = self.owner.formats()
+        if checked:
+            selected.append(fmt)
+        elif len(selected) > 1:
+            selected.remove(fmt)
+        self.owner.set_formats(selected)
+
+    def select_one(self, fmt):
+        self.owner.set_formats([fmt])
+        self.hide()
+
+    def sync(self, selected):
+        for fmt, check in self.checks.items():
+            check.setChecked(fmt in selected)
+            self.only[fmt].setEnabled(selected != [fmt])
+
+    def mousePressEvent(self, event):
+        # A second click on the selector should close it, not replay and reopen.
+        if self.owner.rect().contains(self.owner.mapFromGlobal(event.globalPosition().toPoint())):
+            self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+        super().mousePressEvent(event)
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            choices = list(self.checks.values())
+            step = 1 if event.key() == Qt.Key.Key_Down else -1
+            choices[(choices.index(widget) + step) % len(choices)].setFocus()
+            return True
+        return super().eventFilter(widget, event)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Escape, Qt.Key.Key_F4):
+            self.hide()
+        elif key in (Qt.Key.Key_Enter, Qt.Key.Key_Return):
+            focused = self.focusWidget()
+            if focused in self.only.values():
+                focused.click()
+            else:
+                self.hide()
+        else:
+            super().keyPressEvent(event)
+
+
 class FormatBox(QComboBox):
+    formatsChanged = Signal()
+
+    def __init__(self, parent=None):
+        from records import FORMATS
+        super().__init__(parent)
+        self._selected = []
+        self.addItems(FORMATS)
+        self.menu = _FormatMenu(self, FORMATS)
+        self.setFixedWidth(max(120, self.fontMetrics().horizontalAdvance("DOCX, DOCX") + 42))
+        self.currentIndexChanged.connect(self._select_current)
+        self.set_formats(["TXT"])
+
+    def formats(self):
+        return self._selected.copy()
+
+    def set_formats(self, formats):
+        if isinstance(formats, str):
+            formats = formats.split(",")
+        selected = list(dict.fromkeys(str(f).strip().upper() for f in formats))
+        selected = [f for f in selected if f in self.menu.checks] or ["TXT"]
+        self.menu.sync(selected)
+        if selected == self._selected:
+            return
+        self._selected = selected
+        super().setCurrentText(selected[0])
+        self.setToolTip("Выбранные форматы — " + ", ".join(selected))
+        self.setAccessibleDescription(self.toolTip())
+        self.update()
+        self.formatsChanged.emit()
+
+    def _select_current(self, index):
+        if index >= 0 and self.itemText(index) != self._selected[0]:
+            self.set_formats([self.itemText(index)])
+
+    def setCurrentText(self, text):
+        self.set_formats([text])
+
+    def showPopup(self):
+        if self.menu.isVisible():
+            self.hidePopup()
+            return
+        if not self.isEnabled():
+            return
+        self.menu.adjustSize()
+        position = self.mapToGlobal(QPoint(0, self.height() + 3))
+        screen = self.screen().availableGeometry()
+        if position.y() + self.menu.height() > screen.bottom() + 1:
+            position.setY(self.mapToGlobal(QPoint(0, 0)).y() - self.menu.height() - 3)
+        position.setY(max(position.y(), screen.top()))
+        position.setX(max(screen.left(), min(position.x(), screen.right() - self.menu.width() + 1)))
+        self.menu.move(position)
+        self.menu.show()
+        self.menu.checks[self._selected[0]].setFocus()
+
+    def hidePopup(self):
+        self.menu.hide()
+        super().hidePopup()
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        # Keep Home → TXT and End → SRT, Up → DOCX from the old selector.
+        quick = ("TXT", "MD", "VTT", "CSV", "DOCX", "SRT")
+        if key in (Qt.Key.Key_Space, Qt.Key.Key_F4, Qt.Key.Key_Enter, Qt.Key.Key_Return) or (
+                key == Qt.Key.Key_Down and event.modifiers() & Qt.KeyboardModifier.AltModifier):
+            self.showPopup()
+        elif key in (Qt.Key.Key_Home, Qt.Key.Key_End):
+            self.setCurrentText(quick[0] if key == Qt.Key.Key_Home else quick[-1])
+        elif key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            step = 1 if key == Qt.Key.Key_Down else -1
+            self.setCurrentText(quick[max(0, min(len(quick) - 1, quick.index(self.currentText()) + step))])
+        else:
+            super().keyPressEvent(event)
+
     def paintEvent(self, event):
-        super().paintEvent(event)
-        painter = QPainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        if len(self._selected) > 2:
+            option.currentText = f"{self._selected[0]} +{len(self._selected) - 1}"
+        else:
+            option.currentText = ", ".join(self._selected)
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
         symbol("down").paint(painter, self.width() - 24, (self.height() - 16) // 2, 16, 16,
                              Qt.AlignmentFlag.AlignCenter, QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled)
 
@@ -171,7 +350,7 @@ class FileList(QTreeWidget):
         header = self.header()
         # Qt stretches the last column by default, ignoring its resize mode.
         header.setStretchLastSection(False)
-        header.setMinimumSectionSize(132)
+        header.setMinimumSectionSize(108 if len(columns) == 4 else 132)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
 

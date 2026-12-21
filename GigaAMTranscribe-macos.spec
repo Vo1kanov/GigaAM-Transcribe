@@ -58,6 +58,6 @@ exe = EXE(
 dist = COLLECT(exe, analysis.binaries, analysis.datas, strip=False, upx=False, name="GigaAMTranscribe")
 app = BUNDLE(
     dist, name="GigaAM Transcribe.app", icon=str(source / "app.icns"),
-    bundle_identifier="com.gigaamtranscribe.desktop", version="2.2.2",
+    bundle_identifier="com.gigaamtranscribe.desktop", version="2.3.0",
     info_plist={"CFBundleDisplayName": "GigaAM Transcribe"},
 )

@@ -107,7 +107,7 @@ def install_model(
                 raise OSError("На диске недостаточно места для загрузки модели.")
             digest = hashlib.sha256()
             copied = 0
-            request = Request(f"{MODEL_URL}/{name}", headers={"User-Agent": "GigaAM-Transcribe/2.2.2"})
+            request = Request(f"{MODEL_URL}/{name}", headers={"User-Agent": "GigaAM-Transcribe/2.3.0"})
             incoming = (source / name).open("rb") if source else urlopen(request, timeout=20, context=tls)
             with incoming, (staging / name).open("wb") as output:
                 while chunk := incoming.read(BUFFER_SIZE):

@@ -1,4 +1,4 @@
-GigaAM Transcribe 2.2.2
+GigaAM Transcribe 2.3.0
 
 DOCX export uses python-docx (MIT) and lxml (BSD).
 

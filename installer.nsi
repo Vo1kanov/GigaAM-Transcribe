@@ -9,10 +9,11 @@ InstallDir "$LOCALAPPDATA\Programs\GigaAM Transcribe"
 InstallDirRegKey HKCU "Software\GigaAM Transcribe" "InstallDir"
 RequestExecutionLevel user
 SetCompressor zlib
-VIProductVersion "2.2.2.0"
+VIProductVersion "2.3.0.0"
 VIAddVersionKey /LANG=1049 "ProductName" "GigaAM Transcribe"
 VIAddVersionKey /LANG=1049 "FileDescription" "Установщик GigaAM Transcribe"
-VIAddVersionKey /LANG=1049 "FileVersion" "2.2.2"
+VIAddVersionKey /LANG=1049 "FileVersion" "2.3.0"
+VIAddVersionKey /LANG=1049 "ProductVersion" "2.3.0"
 VIAddVersionKey /LANG=1049 "LegalCopyright" "GigaAM Transcribe. Лицензии компонентов включены."
 
 !define MUI_ICON "${APP_ICON}"
@@ -49,7 +50,7 @@ Section "GigaAM Transcribe"
         WriteUninstaller "$INSTDIR\Uninstall.exe"
         WriteRegStr HKCU "Software\GigaAM Transcribe" "InstallDir" "$INSTDIR"
         WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GigaAMTranscribe" "DisplayName" "GigaAM Transcribe"
-        WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GigaAMTranscribe" "DisplayVersion" "2.2.2"
+        WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GigaAMTranscribe" "DisplayVersion" "2.3.0"
         WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GigaAMTranscribe" "DisplayIcon" "$INSTDIR\GigaAMTranscribe.exe"
         WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GigaAMTranscribe" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
         WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GigaAMTranscribe" "NoModify" 1

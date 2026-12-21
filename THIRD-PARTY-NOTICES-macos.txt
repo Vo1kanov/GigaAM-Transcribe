@@ -1,4 +1,4 @@
-GigaAM Transcribe 2.2.2 RC (macOS)
+GigaAM Transcribe 2.3.0 (macOS)
 
 GigaAM-v4 RNN-T model and reference code, MIT license.
 https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96
