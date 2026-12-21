@@ -4,7 +4,7 @@
 
 **[Скачать готовые версии для Windows и macOS](https://github.com/Vo1kanov/GigaAM-Transcribe/releases)** · [Установка и сборка для Windows x64](START-WINDOWS.txt) · [Сборка на Mac](START-MACOS.txt)
 
-Исходники в этой ветке относятся к версии 2.3. Предыдущий выпуск 2.2.2 RC 2 доступен для [Windows x64](https://github.com/Vo1kanov/GigaAM-Transcribe/releases/download/v2.2.2-rc.2/GigaAM-Transcribe-2.2.2-RC-Classic-Windows-x64-Setup.exe) и [Mac с чипом Apple M-серии](https://github.com/Vo1kanov/GigaAM-Transcribe/releases/download/v2.2.2-rc.2/GigaAM-Transcribe-2.2.2-RC-Classic-macOS-arm64.zip).
+Скачать 2.3.0 для [Windows x64](https://github.com/Vo1kanov/GigaAM-Transcribe/releases/download/v2.3.0/GigaAM-Transcribe-2.3.0-Windows-x64-Setup.exe) или [Mac с чипом Apple M-серии](https://github.com/Vo1kanov/GigaAM-Transcribe/releases/download/v2.3.0/GigaAM-Transcribe-2.3.0-macOS-arm64.zip).
 
 Это независимое приложение на основе открытой модели. Проект не связан с командой Сбера.
 
@@ -12,7 +12,7 @@
 
 ## Первый запуск
 
-1. В Windows x64 закройте предыдущую версию и запустите `GigaAM-Transcribe-2.3.0-Windows-x64-Setup.exe`. Установщик без цифровой подписи. Версия 2.3 проверена на Windows.
+1. Закройте предыдущую версию. В Windows x64 запустите установщик EXE без цифровой подписи. На Mac с Apple Silicon распакуйте ZIP и перенесите приложение в «Программы». Сборка не прошла нотариализацию Apple.
 2. Нажмите **Установить**, чтобы скачать модель с Hugging Face один раз (около 492 МБ). Если модель уже есть на диске, выберите **Импортировать…** и укажите папку с файлами. Приложение проверяет размер и SHA-256 каждого файла.
 3. Перетащите файлы или папку в окно. Для папок программа также просмотрит подпапки. Чтобы выбрать другую звуковую дорожку, нажмите на её номер в очереди.
 4. В списке **Формат** отметьте нужные варианты и нажмите **Готово**. Для одного формата нажмите **Только** напротив него. Укажите папку сохранения и нажмите **Запустить очередь**.

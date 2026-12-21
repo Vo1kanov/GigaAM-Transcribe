@@ -2,11 +2,12 @@
 set -euo pipefail
 
 [[ "$(uname -sm)" == "Darwin arm64" ]]
-revision=fe3e64f0828e596a8c4804ba5f0ccf2edc1a9b1a
-[[ "$(git rev-parse 'v2.2.2-rc.2^{commit}')" == "$revision" ]]
+revision="$(git rev-parse HEAD)"
+[[ "$revision" == "${GITHUB_SHA:-$revision}" ]]
+version=2.3.0
 out="$PWD/release"
 mkdir -p "$out"
-archive="$out/GigaAM-Transcribe-2.2.2-RC-Classic-macOS-arm64.zip"
+archive="$out/GigaAM-Transcribe-$version-macOS-arm64.zip"
 work="$(mktemp -d /tmp/gigaam.XXXXXXXX)"
 export MICROMAMBA_EXE="$(command -v micromamba)"
 export GIGAAM_PROFILE_DIR="$work/profile"
@@ -24,7 +25,7 @@ cd "$work/check"
 codesign --verify --deep --strict --verbose=2 "$app"
 bin="$app/Contents/MacOS/GigaAMTranscribe"
 [[ "$(lipo -archs "$bin")" == arm64 ]]
-[[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == 2.2.2 ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
 python3 - "$app" <<'PY'
 from pathlib import Path
 import re, sys
