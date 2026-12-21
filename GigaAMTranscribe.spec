@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.win32 import versioninfo
 
 source = Path(SPECPATH)
 ffmpeg = Path(os.environ["GIGAAM_FFMPEG_ROOT"])
@@ -29,8 +30,21 @@ analysis = Analysis(
 # Installation metadata may contain a private path to a local wheel.
 analysis.datas = [entry for entry in analysis.datas if Path(entry[0]).name != "direct_url.json"]
 pyz = PYZ(analysis.pure)
+version = versioninfo.VSVersionInfo(
+    ffi=versioninfo.FixedFileInfo(filevers=(2, 3, 0, 0), prodvers=(2, 3, 0, 0), fileType=1),
+    kids=[
+        versioninfo.StringFileInfo([versioninfo.StringTable("041904B0", [
+            versioninfo.StringStruct("FileDescription", "GigaAM Transcribe"),
+            versioninfo.StringStruct("ProductName", "GigaAM Transcribe"),
+            versioninfo.StringStruct("FileVersion", "2.3.0"),
+            versioninfo.StringStruct("ProductVersion", "2.3.0"),
+            versioninfo.StringStruct("OriginalFilename", "GigaAMTranscribe.exe"),
+        ])]),
+        versioninfo.VarFileInfo([versioninfo.VarStruct("Translation", [1049, 1200])]),
+    ],
+)
 exe = EXE(
     pyz, analysis.scripts, [], exclude_binaries=True, name="GigaAMTranscribe",
-    debug=False, strip=False, upx=False, console=False, icon=str(source / "app.ico"),
+    debug=False, strip=False, upx=False, console=False, icon=str(source / "app.ico"), version=version,
 )
 dist = COLLECT(exe, analysis.binaries, analysis.datas, strip=False, upx=False, name="GigaAMTranscribe")

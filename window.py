@@ -6,11 +6,12 @@ import sys
 from collections import deque
 from pathlib import Path
 from threading import Event
+from time import monotonic
 from datetime import datetime
 import sqlite3
 from urllib.error import URLError
 
-from PySide6.QtCore import QSize, QThread, Qt, Signal, Slot, QSettings, QStandardPaths, QUrl, QSaveFile, QIODevice, QLockFile
+from PySide6.QtCore import QSize, QThread, Qt, Signal, Slot, QSettings, QStandardPaths, QUrl, QSaveFile, QIODevice, QLockFile, QTimer
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
@@ -20,15 +21,32 @@ from PySide6.QtWidgets import (
 
 from model_store import Cancelled, default_model_dir, install_model, model_files_present, profile_directory, verify_model, ModelError
 from transcription import Transcriber, track_names
+from media import AUDIO_SUFFIXES, VIDEO_SUFFIXES, MEDIA_FILTER, MediaScanner
 from sudoku_ui import PullTitle, SudokuDialog
-from records import History, export_file
+from records import (FORMATS, SUFFIXES, TEXT_FORMATS, History, export_file, plain_text,
+                     sentence_lines)
 from appearance import (FileList, FormatBox, StatusLabel, TimecodeBox, TrackDelegate, Workspace,
                         configure_appearance, symbol)
 
 
+def duration_label(seconds):
+    minutes, seconds = divmod(max(1, round(seconds)), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}" if hours else f"{minutes:02}:{seconds:02}"
+
+
+def suffixes(box):
+    return ["." + fmt.lower() for fmt in box.formats()]
+
+
+def has_text(box):
+    return any(fmt in TEXT_FORMATS for fmt in box.formats())
+
+
 class Job(QThread):
     progress = Signal(str, int)
-    completed = Signal(str)
+    remaining = Signal(float)
+    completed = Signal(object)
     failed = Signal(str)
     invalid_model = Signal(str)
     cancelled = Signal()
@@ -55,7 +73,7 @@ class Job(QThread):
             logging.exception("Job failed")
             self.failed.emit("Не удалось выполнить операцию. Подробности записаны в app.log в папке данных приложения.")
         else:
-            self.completed.emit(result or "")
+            self.completed.emit(result)
 
 
 class HistoryList(FileList):
@@ -87,7 +105,7 @@ class Window(QMainWindow):
         self.job = None
         self.on_success = None
         self.closing = False
-        self.setWindowTitle("GigaAM Transcribe 2.2.2")
+        self.setWindowTitle("GigaAM Transcribe 2.3")
         self.setMinimumSize(660, 580)
         self.resize(840, 680)
 
@@ -130,11 +148,17 @@ class Window(QMainWindow):
         self.open_button = QPushButton(symbol("add"), "Добавить файлы…")
         self.open_button.clicked.connect(self.choose_audio)
         file_layout.addWidget(self.open_button)
+        self.add_folder_button = QPushButton(symbol("folder"), "Добавить папку…")
+        self.add_folder_button.setAccessibleName("Добавить папку")
+        self.add_folder_button.setToolTip("Добавить аудио и видео из папки и всех подпапок")
+        self.add_folder_button.clicked.connect(self.choose_folder)
+        file_layout.addWidget(self.add_folder_button)
         self.remove_button = QPushButton(symbol("remove"), "Убрать")
         self.remove_button.clicked.connect(self.remove_selected)
         file_layout.addWidget(self.remove_button)
         layout.addLayout(file_layout)
-        self.queue = FileList(["Файл", "Статус", "Аудиодорожка"], 0, "Перетащите сюда аудио или видео")
+        self.queue = FileList(["Файл", "Статус", "Аудиодорожка", "Длительность"], 0,
+                              "Перетащите сюда аудио, видео или папку")
         self.queue.setAccessibleName("Очередь файлов")
         self.queue.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.track_delegate = TrackDelegate(self.queue)
@@ -143,6 +167,12 @@ class Window(QMainWindow):
         self.queue.itemSelectionChanged.connect(self.update_controls)
         self.queue.itemDoubleClicked.connect(self.recover_result)
         layout.addWidget(self.queue, 1)
+        self.probing = {}
+        self.scanner = MediaScanner(self)
+        self.scanner.filesFound.connect(self.add_batch)
+        self.scanner.durationReady.connect(self.show_duration)
+        self.scanner.scanFinished.connect(self.folder_scanned)
+        self.scanning = 0
 
         data_dir = default_model_dir().parent.parent
         if profile := profile_directory():
@@ -164,16 +194,16 @@ class Window(QMainWindow):
         options.addWidget(QLabel("Формат"))
         self.format_box = FormatBox()
         self.format_box.setAccessibleName("Формат расшифровки")
-        self.format_box.addItems(["TXT", "DOCX", "SRT"])
-        self.format_box.setCurrentText(self.settings.value("format", "TXT"))
-        self.format_box.currentTextChanged.connect(lambda value: self.settings.setValue("format", value))
+        saved = self.settings.value("formats", self.settings.value("format", "TXT"), type=str)
+        self.format_box.set_formats([fmt for fmt in saved.split(",") if fmt in FORMATS] or ["TXT"])
         options.addWidget(self.format_box)
         options.addSpacing(8)
         self.timecodes = TimecodeBox("Таймкоды в тексте")
         self.timecodes.setChecked(self.settings.value("includeTimecodes", True, type=bool))
         self.timecodes.toggled.connect(lambda checked: self.settings.setValue("includeTimecodes", checked))
-        self.timecodes.setVisible(self.format_box.currentText() != "SRT")
-        self.format_box.currentTextChanged.connect(lambda fmt: self.timecodes.setVisible(fmt != "SRT"))
+        self.timecodes.setToolTip("В TXT, DOCX и MD. В SRT, VTT и CSV время сохраняется всегда.")
+        self.timecodes.setVisible(has_text(self.format_box))
+        self.format_box.formatsChanged.connect(self.update_formats)
         options.addWidget(self.timecodes)
         options.addStretch()
         self.folder_button = QPushButton(symbol("folder"), "Папка сохранения…")
@@ -184,19 +214,25 @@ class Window(QMainWindow):
 
         controls = QHBoxLayout()
         self.start_button = QPushButton(symbol("play", "#0e2925"), "Запустить очередь", objectName="primary")
-        for button in (self.start_button, self.open_button, self.remove_button, self.folder_button):
+        for button in (self.start_button, self.open_button, self.add_folder_button, self.remove_button, self.folder_button):
             button.setIconSize(QSize(21, 16))
         self.start_button.clicked.connect(self.start_recognition)
         self.start_button.setMinimumWidth(self.start_button.sizeHint().width())
         self.cancel_button = QPushButton("Отмена")
         self.cancel_button.clicked.connect(self.cancel_job)
         self.status = StatusLabel()
+        self.eta = QLabel(objectName="hint")
+        self.eta.setToolTip("Примерное время до завершения текущего файла")
+        self.eta.hide()
+        self.eta_timer = QTimer(self, interval=1000)
+        self.eta_timer.timeout.connect(self.update_eta)
         self.percent = QLabel(objectName="hint")
         controls.setSpacing(10)
         controls.addWidget(self.start_button)
         controls.addWidget(self.cancel_button)
         controls.addSpacing(4)
         controls.addWidget(self.status, 1)
+        controls.addWidget(self.eta)
         controls.addWidget(self.percent)
         layout.addLayout(controls)
 
@@ -218,7 +254,8 @@ class Window(QMainWindow):
         self.listing = HistoryList(["Дата и время", "Название записи", "Формат"], 1,
                                    "Здесь появятся готовые расшифровки")
         self.listing.setAccessibleName("История распознавания")
-        self.listing.setToolTip("Двойной щелчок открывает расшифровку. Правая кнопка — действия с записью.")
+        self.listing.setToolTip("Двойной щелчок открывает файл. Правая кнопка — повторный экспорт и другие действия.\n"
+                                "Текст и время слов хранятся на компьютере до удаления записи из истории.")
         self.listing.itemDoubleClicked.connect(self.open_history_item)
         self.listing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.listing.customContextMenuRequested.connect(self.history_menu)
@@ -232,6 +269,12 @@ class Window(QMainWindow):
         self.show_progress(message, 0)
         self.update_controls()
 
+    def update_formats(self):
+        formats = self.format_box.formats()
+        self.settings.setValue("format", formats[0])
+        self.settings.setValue("formats", ",".join(formats))
+        self.timecodes.setVisible(has_text(self.format_box))
+
     def update_controls(self):
         busy = self.job is not None
         ready = not self.model_invalid and model_files_present(self.model_dir)
@@ -241,7 +284,7 @@ class Window(QMainWindow):
         self.model_status.setStyleSheet("color: #ffb1ab" if self.model_invalid else "")
         self.track_delegate.enabled = not busy
         self.queue.viewport().update()
-        self.start_button.setEnabled(not busy and ready and bool(self.pending))
+        self.start_button.setEnabled(not busy and not self.scanning and ready and bool(self.pending))
         self.cancel_button.setEnabled(busy and not self.job.cancel.is_set())
         for button in (self.download_button, self.import_button):
             button.setEnabled(not busy)
@@ -307,24 +350,32 @@ class Window(QMainWindow):
         except (TypeError, ValueError):
             logging.warning("Invalid history record %s", record_id)
             return
-        item = QTreeWidgetItem([date, str(name), path.suffix[1:].upper()])
+        try:
+            paths = self.history.paths(record_id, filename) or [path]
+        except sqlite3.Error:
+            paths = [path]
+        formats = [file.suffix[1:].upper() for file in paths]
+        label = ", ".join(formats) if len(formats) <= 2 else f"{formats[0]} +{len(formats)-1}"
+        item = QTreeWidgetItem([date, str(name), label])
         item.setData(0, Qt.ItemDataRole.UserRole, (record_id, filename))
-        item.setToolTip(1, filename)
+        item.setData(2, Qt.ItemDataRole.UserRole, [str(file) for file in paths])
+        item.setToolTip(1, "\n".join(str(file) for file in paths))
+        item.setToolTip(2, ", ".join(formats))
         if newest:
             self.listing.insertTopLevelItem(0, item)
         else:
             self.listing.addTopLevelItem(item)
 
     def open_history_item(self, item, column):
-        _, filename = item.data(0, Qt.ItemDataRole.UserRole)
-        self.open_history_path(Path(filename))
+        paths = item.data(2, Qt.ItemDataRole.UserRole)
+        self.open_history_path(next((Path(p) for p in paths if Path(p).is_file()), Path(paths[0])))
 
     def open_history_path(self, path, folder=False):
         if folder:
             path = path.parent
             available = path.is_dir()
         else:
-            available = path.is_file() and path.suffix.lower() in (".txt", ".docx", ".srt")
+            available = path.is_file() and path.suffix.lower() in SUFFIXES
         if not available or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
             QMessageBox.warning(self, "Не удалось открыть папку" if folder else "Не удалось открыть расшифровку", str(path))
 
@@ -335,18 +386,102 @@ class Window(QMainWindow):
         self.listing.setCurrentItem(item)
         record_id, filename = item.data(0, Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
-        open_file = menu.addAction("Открыть")
+        paths = item.data(2, Qt.ItemDataRole.UserRole)
+        choices = menu.addMenu("Открыть") if len(paths) > 1 else menu
+        files = {}
+        for path in paths:
+            label = Path(path).suffix[1:].upper() if len(paths) > 1 else "Открыть"
+            files[choices.addAction(label)] = Path(path)
         open_location = menu.addAction("Открыть расположение")
+        copy = menu.addAction("Копировать текст")
+        export = menu.addAction("Экспортировать как…")
         menu.addSeparator()
         remove = menu.addAction("Удалить")
         action = menu.exec(self.listing.viewport().mapToGlobal(pos))
         menu.deleteLater()
-        if action == open_file:
-            self.open_history_path(Path(filename))
+        if action in files:
+            self.open_history_path(files[action])
         elif action == open_location:
             self.open_history_path(Path(filename), folder=True)
+        elif action == copy:
+            try:
+                QApplication.clipboard().setText(plain_text(self.history.transcript(record_id, filename)))
+            except Exception as error:
+                QMessageBox.warning(self, "Не удалось скопировать текст", str(error))
+        elif action == export:
+            self.export_history(record_id, filename, item.text(1))
         elif action == remove:
             self.delete_record(record_id, filename)
+
+    def export_history(self, record_id, filename, name):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Экспорт расшифровки")
+        dialog.setMinimumWidth(440)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(14)
+        title = QLabel(objectName="section")
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setText(title.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 390))
+        title.setToolTip(name)
+        layout.addWidget(title)
+        options = QHBoxLayout()
+        options.addWidget(QLabel("Формат"))
+        box = FormatBox()
+        box.set_formats(self.format_box.formats())
+        options.addWidget(box)
+        check = TimecodeBox("Таймкоды в тексте")
+        check.setChecked(self.timecodes.isChecked())
+        check.setVisible(has_text(box))
+        box.formatsChanged.connect(lambda: check.setVisible(has_text(box)))
+        options.addWidget(check)
+        options.addStretch()
+        layout.addLayout(options)
+        destination = Path(filename).parent
+        if not destination.is_dir():
+            destination = self.output_dir
+        row = QHBoxLayout()
+        browse = QPushButton(symbol("folder"), "Папка…")
+        location = StatusLabel(Qt.TextElideMode.ElideMiddle)
+        location.show_message(str(destination))
+
+        def choose():
+            nonlocal destination
+            selected = QFileDialog.getExistingDirectory(dialog, "Куда сохранить", str(destination))
+            if selected:
+                destination = Path(selected)
+                location.show_message(selected)
+
+        browse.clicked.connect(choose)
+        row.addWidget(browse)
+        row.addWidget(location, 1)
+        layout.addLayout(row)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        cancel = QPushButton("Отмена")
+        cancel.clicked.connect(dialog.reject)
+        actions.addWidget(cancel)
+        save = QPushButton("Экспортировать", objectName="primary")
+        save.setDefault(True)
+        actions.addWidget(save)
+        layout.addLayout(actions)
+
+        def write():
+            try:
+                paths = self.history.reexport(record_id, filename, destination, suffixes(box), check.isChecked())
+            except Exception as error:
+                QMessageBox.warning(dialog, "Не удалось экспортировать", str(error))
+                return
+            if self.history.last_row:
+                self.add_history_row(self.history.last_row, newest=True)
+                self.listing.scrollToTop()
+            else:
+                QMessageBox.information(dialog, "Сохранено без истории", "\n".join(map(str, paths)))
+            dialog.accept()
+
+        save.clicked.connect(write)
+        dialog.exec()
+        dialog.deleteLater()
 
     def delete_selected_record(self):
         items = self.listing.selectedItems()
@@ -367,12 +502,23 @@ class Window(QMainWindow):
 
     def choose_audio(self):
         names, _ = QFileDialog.getOpenFileNames(
-            self, "Добавить файлы в очередь", "", "Аудио и видео (*.wav *.mp3 *.m4a *.flac *.mp4);;Все файлы (*)",
+            self, "Добавить файлы в очередь", "", MEDIA_FILTER,
         )
         self.add_files(Path(name) for name in names)
 
+    def choose_folder(self):
+        chosen = QFileDialog.getExistingDirectory(self, "Добавить папку с подпапками")
+        if chosen:
+            self.add_files([Path(chosen)])
+
+    def folder_scanned(self, count):
+        self.scanning -= 1
+        if not self.scanning and not self.job:
+            self.show_progress("" if count else "В папке нет доступных аудио и видео", 0)
+        self.update_controls()
+
     def dragEnterEvent(self, event):
-        if any(url.isLocalFile() and Path(url.toLocalFile()).is_file() for url in event.mimeData().urls()):
+        if any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
@@ -380,23 +526,42 @@ class Window(QMainWindow):
         event.acceptProposedAction()
 
     def append_pending(self, path, track=0):
-        item = QTreeWidgetItem([path.name, "Ожидает", f"№ {track + 1}"])
-        if path.suffix.lower() in {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}:
+        path = path.absolute()
+        item = QTreeWidgetItem([path.name, "Ожидает", f"№ {track + 1}", "…"])
+        if path.suffix.lower() in VIDEO_SUFFIXES:
             item.setIcon(0, symbol("video", "#b6bfc9"))
-        elif path.suffix.lower() in {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wma"}:
+        elif path.suffix.lower() in AUDIO_SUFFIXES:
             item.setIcon(0, symbol("audio", "#b6bfc9"))
         item.setData(2, TrackDelegate.available_role, True)
-        item.setData(0, Qt.ItemDataRole.UserRole, str(path.absolute()))
+        item.setData(0, Qt.ItemDataRole.UserRole, str(path))
         item.setData(2, Qt.ItemDataRole.UserRole, track)
         item.setToolTip(0, str(path))
         item.setToolTip(2, "Выбрать аудиодорожку")
         self.queue.addTopLevelItem(item)
         self.pending.append(item)
+        self.probing.setdefault(str(path), []).append(item)
+        self.scanner.probe(path)
+
+    def show_duration(self, filename, seconds):
+        for item in self.probing.pop(filename, []):
+            item.setText(3, duration_label(seconds) if seconds else "—")
+            item.setToolTip(3, "Длительность записи" if seconds else "Не удалось определить длительность")
 
     def add_files(self, paths):
+        files = []
         for path in paths:
-            if path.is_file():
-                self.append_pending(path)
+            if path.is_dir():
+                self.scanning += 1
+                if self.job is None:
+                    self.show_progress("Поиск аудио и видео…", 0)
+                self.scanner.scan_folder(path)
+            elif path.is_file():
+                files.append(path)
+        self.add_batch(files)
+
+    def add_batch(self, paths):
+        for path in paths:
+            self.append_pending(path)
         self.save_queue()
         self.update_controls()
 
@@ -455,6 +620,11 @@ class Window(QMainWindow):
                 continue
             if item in self.pending:
                 self.pending.remove(item)
+            filename = item.data(0, Qt.ItemDataRole.UserRole)
+            if filename in self.probing:
+                self.probing[filename].remove(item)
+                if not self.probing[filename]:
+                    del self.probing[filename]
             self.queue.takeTopLevelItem(self.queue.indexOfTopLevelItem(item))
         self.save_queue()
         self.update_controls()
@@ -487,10 +657,10 @@ class Window(QMainWindow):
         self.queue.scrollToItem(self.active_item)
         path = Path(self.active_item.data(0, Qt.ItemDataRole.UserRole))
         track = self.active_item.data(2, Qt.ItemDataRole.UserRole)
-        subtitles = self.format_box.currentText() == "SRT"
         self.start_job(
-            lambda cancel, progress: self.engine.recognize(path, cancel, progress, subtitles=subtitles, track=track),
-            lambda text: self.show_result(text, path),
+            lambda cancel, progress: self.engine.recognize(
+                path, cancel, progress, track=track, return_words=True, remaining=self.job.remaining.emit),
+            lambda words: self.show_result(words, path),
             "Подготовка аудио…",
         )
 
@@ -500,6 +670,7 @@ class Window(QMainWindow):
         self.job = Job(action, self)
         self.on_success = on_success
         self.job.progress.connect(self.job_progress)
+        self.job.remaining.connect(self.set_eta)
         self.job.completed.connect(self.job_completed)
         self.job.failed.connect(self.job_failed)
         self.job.invalid_model.connect(self.model_error)
@@ -514,7 +685,23 @@ class Window(QMainWindow):
         if self.job is not None and not self.job.cancel.is_set():
             self.show_progress(label, value)
 
+    @Slot(float)
+    def set_eta(self, seconds):
+        if self.job is None or self.job.cancel.is_set() or self.active_item is None:
+            return
+        self.deadline = monotonic() + seconds
+        self.update_eta()
+        self.eta_timer.start()
+
+    def update_eta(self):
+        seconds = self.deadline - monotonic()
+        self.eta.setText("Осталось ≈ " + duration_label(seconds) if seconds >= 1 else "Ещё немного…")
+        self.eta.show()
+
     def show_progress(self, text, value):
+        if value < 0 or value >= 100:
+            self.eta_timer.stop()
+            self.eta.hide()
         self.status.show_message(text)
         self.percent.setText(f"{value}%" if self.job is not None and 0 <= value < 100 else "")
         self.progress.setVisible(value != 0 or self.job is not None)
@@ -528,7 +715,7 @@ class Window(QMainWindow):
             self.show_progress("Отмена…", -1)
             self.update_controls()
 
-    @Slot(str)
+    @Slot(object)
     def job_completed(self, text):
         if self.job.cancel.is_set():
             self.job_cancelled()
@@ -577,6 +764,8 @@ class Window(QMainWindow):
         self.job.deleteLater()
         self.job = None
         self.on_success = None
+        self.eta_timer.stop()
+        self.eta.hide()
         self.percent.clear()
         self.progress.setVisible(self.progress.value() > 0)
         self.update_controls()
@@ -593,17 +782,17 @@ class Window(QMainWindow):
             self.show_progress("Речь не обнаружена", 100)
             return
         try:
-            saved = self.history.save(
-                self.output_dir, path, "." + self.format_box.currentText().lower(), text,
+            saved = self.history.save_many(
+                self.output_dir, path, suffixes(self.format_box), text,
                 include_timecodes=self.timecodes.isChecked(),
             )
         except Exception as error:
             self.active_item.setText(1, "Ошибка сохранения")
             self.active_item.setForeground(1, QColor("#ffb1ab"))
             self.active_item.setToolTip(1, f"{error}\nДважды нажмите, чтобы сохранить текст в другую папку.")
-            self.active_item.setData(1, Qt.ItemDataRole.UserRole, text)
+            self.active_item.setData(1, Qt.ItemDataRole.UserRole, text if isinstance(text, str) else sentence_lines(text))
             return
-        self.active_item.setToolTip(1, str(saved))
+        self.active_item.setToolTip(1, "\n".join(map(str, saved)))
         if self.history.last_row:
             self.active_item.setText(1, "Готово")
             self.active_item.setForeground(1, QColor("#84dfca"))
@@ -611,7 +800,7 @@ class Window(QMainWindow):
             self.show_progress("Сохранено в истории", 100)
         else:
             self.active_item.setText(1, "Сохранено без истории")
-            self.active_item.setData(1, Qt.ItemDataRole.UserRole + 1, str(saved))
+            self.active_item.setData(1, Qt.ItemDataRole.UserRole + 1, str(saved[0]))
 
     def recover_result(self, item, column):
         saved = item.data(1, Qt.ItemDataRole.UserRole + 1)
@@ -635,11 +824,12 @@ class Window(QMainWindow):
         copy.clicked.connect(lambda: QApplication.clipboard().setText(editor.toPlainText()))
         actions.addWidget(copy)
         def save():
-            chosen, fmt = QFileDialog.getSaveFileName(dialog, "Сохранить расшифровку", str(self.output_dir / Path(title).stem), "Word (*.docx);;Текст (*.txt);;Субтитры (*.srt)")
+            filters = ";;".join(f"{ext[1:].upper()} (*{ext})" for ext in SUFFIXES)
+            chosen, fmt = QFileDialog.getSaveFileName(dialog, "Сохранить расшифровку", str(self.output_dir / Path(title).stem), filters)
             if not chosen:
                 return
             destination = Path(chosen)
-            if destination.suffix.lower() not in (".txt", ".docx", ".srt"):
+            if destination.suffix.lower() not in SUFFIXES:
                 destination = Path(chosen + fmt[fmt.rfind("."):-1])
                 if destination.exists() and QMessageBox.question(dialog, "Заменить файл?", str(destination)) != QMessageBox.StandardButton.Yes:
                     return
@@ -658,6 +848,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if self.job is None:
+            self.scanner.shutdown()
             if self.persist_queue:
                 self.queue_lock.unlock()
                 self.persist_queue = False

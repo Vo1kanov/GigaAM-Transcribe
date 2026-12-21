@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from pathlib import Path
 from threading import Event
 
@@ -141,7 +142,9 @@ class Transcriber:
         self.model = model.model
         self.vad = vad
 
-    def recognize(self, source: Path, cancel: Event, progress: Progress, subtitles=False, track=0) -> str:
+    def recognize(self, source: Path, cancel: Event, progress: Progress, subtitles=False, track=0,
+                  *, return_words=False, remaining=None):
+        """Decode once. Exports can group the same word timings in different ways."""
         progress("Подготовка аудио…", -1)
         with tempfile.TemporaryDirectory(prefix="gigaam-") as temp:
             wav = Path(temp) / "audio.wav"
@@ -154,7 +157,8 @@ class Transcriber:
                 progress("Загрузка модели в память…", -1)
                 self.load_model(cancel)
                 boundaries = self.find_speech(audio, cancel, progress)
-                return self.decode_segments(audio, boundaries, cancel, progress, subtitles)
+                words = self.decode_segments(audio, boundaries, cancel, progress, remaining)
+                return words if return_words else sentence_lines(words, subtitles=subtitles)
 
     def find_speech(self, audio, cancel, progress):
         import torch
@@ -179,14 +183,22 @@ class Transcriber:
             return [(0.0, duration)]
         return boundaries
 
-    def decode_segments(self, audio, boundaries, cancel, progress, subtitles):
+    def decode_segments(self, audio, boundaries, cancel, progress, remaining=None):
         import torch
 
         result = []
+        # VAD skips silence. Use the actual amount of speech decoded, not the
+        # progress bar (which also includes model loading and silence detection).
+        total = sum(end - start for start, end in boundaries)
+        processed = 0.0
+        started = monotonic()
         with torch.inference_mode():
             for index, (offset, limit) in enumerate(boundaries, 1):
                 check_cancelled(cancel)
-                progress(f"Распознавание · фрагмент {index} из {len(boundaries)}", 30 + 70 * (index - 1) // len(boundaries))
+                if remaining is not None and processed > 0:
+                    remaining((monotonic() - started) * (total - processed) / processed)
+                percent = int(70 * processed / total) if total else 0
+                progress(f"Фрагмент {index} из {len(boundaries)}", 30 + percent)
                 start = round(offset * SAMPLE_RATE)
                 audio.seek(start)
                 segment = torch.from_numpy(audio.read(round(limit * SAMPLE_RATE) - start, dtype="float32"))
@@ -200,6 +212,7 @@ class Transcriber:
                     result.extend((min(limit, offset + w.start), min(limit, offset + w.end), w.text) for w in words)
                 elif text.strip():
                     result.append((offset, limit, text.strip()))
+                processed += limit - offset
         check_cancelled(cancel)
         progress("Готово", 100)
-        return sentence_lines(result, subtitles=subtitles)
+        return result

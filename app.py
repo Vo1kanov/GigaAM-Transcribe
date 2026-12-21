@@ -9,15 +9,16 @@ from threading import Event
 
 from model_store import default_model_dir
 from transcription import Transcriber
-from records import export_file
+from records import FORMATS, TEXT_FORMATS, export_file
 from model_store import install_model
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="GigaAM Transcribe")
     parser.add_argument("--transcribe", type=Path, help="Audio file to recognize")
-    parser.add_argument("--output", type=Path, help="TXT, DOCX or SRT output file")
-    parser.add_argument("--no-timecodes", action="store_true", help="Save plain text in TXT or DOCX")
+    parser.add_argument("--output", type=Path, action="append",
+                        help="Output file (" + ", ".join(FORMATS) + "). Can be repeated.")
+    parser.add_argument("--no-timecodes", action="store_true", help="Omit timecodes in TXT, DOCX and MD")
     parser.add_argument("--audio-track", type=int, default=1, help="Audio track number, starting at 1")
     parser.add_argument("--model-dir", type=Path, default=default_model_dir())
     parser.add_argument("--install-model", action="store_true")
@@ -42,19 +43,24 @@ def main() -> int:
             parser.error("--audio-track must be positive")
         if args.output is None:
             parser.error("--transcribe requires --output")
-        if args.no_timecodes and args.output.suffix.lower() == ".srt":
-            parser.error("SRT requires timecodes")
-        if args.transcribe.resolve() == args.output.resolve():
-            parser.error("input and output must be different files")
+        formats = [target.suffix[1:].upper() for target in args.output]
+        if not all(fmt in FORMATS for fmt in formats):
+            parser.error("supported output formats: " + ", ".join(FORMATS))
+        if args.no_timecodes and not any(fmt in TEXT_FORMATS for fmt in formats):
+            parser.error("SRT, VTT and CSV require timecodes")
+        paths = {path.resolve() for path in args.output}
+        if len(paths) != len(args.output) or args.transcribe.resolve() in paths:
+            parser.error("input and output paths must be different")
         try:
-            text = Transcriber(args.model_dir).recognize(
-                args.transcribe.resolve(), Event(), lambda *_: None, subtitles=args.output.suffix.lower() == ".srt",
-                track=args.audio_track - 1,
+            words = Transcriber(args.model_dir).recognize(
+                args.transcribe.resolve(), Event(), lambda *_: None,
+                track=args.audio_track - 1, return_words=True,
             )
-            if not text.strip():
+            if not words:
                 logging.info("No speech detected. Output skipped.")
                 return 2
-            export_file(args.output, args.transcribe.name, text, include_timecodes=not args.no_timecodes)
+            for path in args.output:
+                export_file(path, args.transcribe.name, words, include_timecodes=not args.no_timecodes)
         except Exception:
             logging.exception("Transcription failed")
             return 1
